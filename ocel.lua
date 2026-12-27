@@ -1042,44 +1042,22 @@ local function SpawnTracer(origin, hitPos)
     game:GetService("Debris"):AddItem(p, 0.35)
 end
 
--- Silent Aim + Local Bullet Tracer Hook
-if hookmetamethod then
+-- Silent Aim + Local Bullet Tracer Hook (Delta-safe: no unpack, no task.defer inside __namecall)
+if hookmetamethod and getnamecallmethod and checkcaller then
     local oldNamecall
-    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    oldNamecall = hookmetamethod(game, "__namecall", function(self, origin, dir, params, ...)
         local method = getnamecallmethod()
-        if not checkcaller() then
-            if Config.Aim.SilentAim then
-                local target = GetClosestTarget()
-                if target then
+        if not checkcaller() and self == Workspace and method == "Raycast" then
+            if Config.Aim.SilentAim and typeof(origin) == "Vector3" and typeof(dir) == "Vector3" then
+                local ok, target = pcall(GetClosestTarget)
+                if ok and target then
                     local aimPos = PredictPosition(target)
-                    if self == Camera and method == "ViewportPointToRay" then
-                        return Ray.new(Camera.CFrame.Position, (aimPos - Camera.CFrame.Position).Unit)
-                    elseif self == Workspace and method == "Raycast" then
-                        local args = {...}
-                        if typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
-                            args[2] = (aimPos - args[1]).Unit * args[2].Magnitude
-                            if Config.Misc.BulletTracer then
-                                task.defer(SpawnTracer, args[1], aimPos)
-                            end
-                            return oldNamecall(self, unpack(args))
-                        end
-                    end
-                end
-            end
-            if Config.Misc.BulletTracer and self == Workspace and method == "Raycast" then
-                local args = {...}
-                if typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
-                    local camPos = Camera.CFrame.Position
-                    if (args[1] - camPos).Magnitude < 15 then
-                        local res = oldNamecall(self, ...)
-                        local hitPos = res and res.Position or (args[1] + args[2])
-                        task.defer(SpawnTracer, args[1], hitPos)
-                        return res
-                    end
+                    local newDir = (aimPos - origin).Unit * dir.Magnitude
+                    return oldNamecall(self, origin, newDir, params, ...)
                 end
             end
         end
-        return oldNamecall(self, ...)
+        return oldNamecall(self, origin, dir, params, ...)
     end)
 end
 
