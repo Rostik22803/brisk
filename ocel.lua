@@ -100,6 +100,10 @@ local Config = {
     Misc = {
         NoRecoil = false,
         NoSpread = false,
+        RapidFire = false,
+        RapidFireRPM = 2000,
+        CustomMagSize = false,
+        MagSizeValue = 100,
         Fullbright = false,
         FullbrightColor = Color3.fromRGB(255, 255, 255),
         CustomFog = false,
@@ -570,6 +574,10 @@ end)
 -- Misc Tab
 AddToggle(TabMisc, "No Recoil", Config.Misc.NoRecoil, function(v) Config.Misc.NoRecoil = v end)
 AddToggle(TabMisc, "No Spread", Config.Misc.NoSpread, function(v) Config.Misc.NoSpread = v end)
+AddToggle(TabMisc, "Rapid Fire", Config.Misc.RapidFire, function(v) Config.Misc.RapidFire = v end)
+AddSlider(TabMisc, "Rapid Fire RPM", 600, 5000, Config.Misc.RapidFireRPM, function(v) Config.Misc.RapidFireRPM = v end)
+AddToggle(TabMisc, "Custom Mag Size", Config.Misc.CustomMagSize, function(v) Config.Misc.CustomMagSize = v end)
+AddSlider(TabMisc, "Mag Size", 10, 300, Config.Misc.MagSizeValue, function(v) Config.Misc.MagSizeValue = v end)
 AddToggle(TabMisc, "Fullbright", Config.Misc.Fullbright, function(v) Config.Misc.Fullbright = v end)
 AddCycle(TabMisc, "Fullbright Color", {"White", "Warm", "Cool"}, 1, function(v)
     if v == "White" then Config.Misc.FullbrightColor = Color3.fromRGB(255, 255, 255)
@@ -1019,19 +1027,55 @@ local function PredictPosition(part)
     return part.Position + vel * t
 end
 
--- Silent Aim Hook (Raycast / FindPartOnRay)
+-- Helper: Draw 3D Neon Tracer
+local function SpawnTracer(origin, hitPos)
+    local dist = (hitPos - origin).Magnitude
+    if dist < 1 or dist > 2000 then return end
+    local p = Instance.new("Part")
+    p.Anchored = true
+    p.CanCollide = false
+    p.Material = Enum.Material.Neon
+    p.Color = Config.Misc.TracerColor
+    p.Size = Vector3.new(0.08, 0.08, dist)
+    p.CFrame = CFrame.lookAt(origin, hitPos) * CFrame.new(0, 0, -dist / 2)
+    p.Parent = Workspace
+    game:GetService("Debris"):AddItem(p, 0.35)
+end
+
+-- Silent Aim + Local Bullet Tracer Hook
 if hookmetamethod then
     local oldNamecall
     oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
         local method = getnamecallmethod()
-        if Config.Aim.SilentAim and not checkcaller() and self == Workspace and (method == "Raycast" or method == "FindPartOnRayWithIgnoreList") then
-            local target = GetClosestTarget()
-            if target then
+        if not checkcaller() then
+            if Config.Aim.SilentAim then
+                local target = GetClosestTarget()
+                if target then
+                    local aimPos = PredictPosition(target)
+                    if self == Camera and method == "ViewportPointToRay" then
+                        return Ray.new(Camera.CFrame.Position, (aimPos - Camera.CFrame.Position).Unit)
+                    elseif self == Workspace and method == "Raycast" then
+                        local args = {...}
+                        if typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
+                            args[2] = (aimPos - args[1]).Unit * args[2].Magnitude
+                            if Config.Misc.BulletTracer then
+                                task.defer(SpawnTracer, args[1], aimPos)
+                            end
+                            return oldNamecall(self, unpack(args))
+                        end
+                    end
+                end
+            end
+            if Config.Misc.BulletTracer and self == Workspace and method == "Raycast" then
                 local args = {...}
-                local aimPos = PredictPosition(target)
-                if method == "Raycast" and typeof(args[1]) == "Vector3" then
-                    args[2] = (aimPos - args[1]).Unit * 1000
-                    return oldNamecall(self, unpack(args))
+                if typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
+                    local camPos = Camera.CFrame.Position
+                    if (args[1] - camPos).Magnitude < 15 then
+                        local res = oldNamecall(self, ...)
+                        local hitPos = res and res.Position or (args[1] + args[2])
+                        task.defer(SpawnTracer, args[1], hitPos)
+                        return res
+                    end
                 end
             end
         end
@@ -1109,54 +1153,78 @@ local function UpdateFreecam(dt)
     Camera.CFrame = CFrame.new(FreecamCFrame.Position) * Camera.CFrame.Rotation
 end
 
-local function ApplyNoRecoilSpread()
-    if not (Config.Misc.NoRecoil or Config.Misc.NoSpread) then return end
+local function ApplyWeaponMods()
+    if not (Config.Misc.NoRecoil or Config.Misc.NoSpread or Config.Misc.RapidFire or Config.Misc.CustomMagSize) then return end
     local char = LocalPlayer.Character
     if not char then return end
     for _, tool in ipairs(char:GetChildren()) do
         if tool:IsA("Tool") then
-            local settings = tool:FindFirstChild("Settings")
-            if settings and settings:IsA("ModuleScript") then
-                pcall(function()
-                    local s = require(settings)
-                    if type(s) == "table" then
-                        if Config.Misc.NoRecoil then
-                            s.Recoil = 0; s.RecoilX = 0; s.RecoilY = 0; s.CameraRecoil = 0
+            for _, modName in ipairs({"Settings", "Settings1", "Settings2", "Settings3"}) do
+                local settings = tool:FindFirstChild(modName)
+                if settings and settings:IsA("ModuleScript") then
+                    pcall(function()
+                        local s = require(settings)
+                        if type(s) == "table" then
+                            if Config.Misc.NoRecoil then
+                                s.RecoilYawMult = 0
+                                s.RecoilPitchMult = 0
+                                s.ADSRecoilMult = 0
+                            end
+                            if Config.Misc.NoSpread then
+                                s.HipSpreadDegrees = 0
+                                s.ADSSpreadDegrees = 0
+                                s.HipSpreadIncreasePerShot = 0
+                                s.ADSSpreadIncreasePerShot = 0
+                                s.SpreadMaxDegrees = 0
+                            end
+                            if Config.Misc.RapidFire then
+                                s.FireRateRPM = Config.Misc.RapidFireRPM
+                                s.FireMode = "Auto"
+                            end
+                            if Config.Misc.CustomMagSize then
+                                s.MagSize = math.floor(Config.Misc.MagSizeValue)
+                            end
                         end
-                        if Config.Misc.NoSpread then
-                            s.Spread = 0; s.HipSpread = 0; s.AimSpread = 0
-                        end
-                    end
-                end)
+                    end)
+                end
             end
         end
     end
 end
 
 local lastHeal = 0
+local lastReload = 0
 local function UpdateAutoHealReload()
     local char = LocalPlayer.Character
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
     if Config.Misc.AutoHeal and hum and hum.Health > 0 and hum.Health <= Config.Misc.AutoHealThreshold then
-        if tick() - lastHeal > 2 then
+        if tick() - lastHeal > 2.2 then
             lastHeal = tick()
-            local bandage = LocalPlayer.Backpack:FindFirstChild("Bandage") or char:FindFirstChild("Bandage")
-            if bandage and bandage:IsA("Tool") then
-                hum:EquipTool(bandage)
-                bandage:Activate()
+            local fieldAction = ReplicatedStorage:FindFirstChild("FieldToolAction")
+            if fieldAction and fieldAction:IsA("RemoteEvent") then
+                fieldAction:FireServer("Bandage")
+            else
+                local bandage = LocalPlayer.Backpack:FindFirstChild("Bandage") or char:FindFirstChild("Bandage")
+                if bandage and bandage:IsA("Tool") then
+                    hum:EquipTool(bandage)
+                    bandage:Activate()
+                end
             end
         end
     end
-    if Config.Misc.AutoReload then
+    if Config.Misc.AutoReload and tick() - lastReload > 1.0 then
         for _, tool in ipairs(char:GetChildren()) do
             if tool:IsA("Tool") then
-                local ammo = tool:GetAttribute("Ammo") or tool:GetAttribute("Mag")
+                local ammo = tool:GetAttribute("Ammo") or tool:GetAttribute("Mag") or tool:GetAttribute("CurrentAmmo")
                 if type(ammo) == "number" and ammo <= 0 then
-                    local reloadRemote = ReplicatedStorage:FindFirstChild("ReloadWeapon") or tool:FindFirstChild("Reload")
-                    if reloadRemote and reloadRemote:IsA("RemoteEvent") then
-                        reloadRemote:FireServer(tool)
-                    end
+                    lastReload = tick()
+                    pcall(function()
+                        local vim = game:GetService("VirtualInputManager")
+                        vim:SendKeyEvent(true, Enum.KeyCode.R, false, game)
+                        task.wait(0.05)
+                        vim:SendKeyEvent(false, Enum.KeyCode.R, false, game)
+                    end)
                 end
             end
         end
@@ -1232,6 +1300,6 @@ RunService.RenderStepped:Connect(function(dt)
     UpdateESP()
     UpdateChams()
     UpdateFreecam(dt)
-    ApplyNoRecoilSpread()
+    ApplyWeaponMods()
     UpdateAutoHealReload()
 end)
